@@ -1,0 +1,152 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,lan]"
+
+      - name: Run tests
+        run: pytest -q --junitxml=junit-${{ matrix.python }}.xml
+
+      - name: Check CLI entry point
+        run: |
+          mcptemplate toolkits
+          mcptemplate config --profile k8s > /dev/null
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-${{ matrix.python }}
+          path: junit-${{ matrix.python }}.xml
+
+  monitoring:
+    name: Alerts and dashboard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install mcptemplate
+        run: pip install -e .
+
+      - name: Generated k8s manifests are in sync (alerts, dashboard)
+        run: python scripts/gen_monitoring.py --check
+
+      - name: Lint and unit-test alert rules
+        run: |
+          docker run --rm -v "$PWD/deploy/observability:/w" -w /w --entrypoint promtool \
+            prom/prometheus:v3.17.0 check rules alerts.yml
+          docker run --rm -v "$PWD/deploy/observability:/w" -w /w --entrypoint promtool \
+            prom/prometheus:v3.17.0 test rules alerts_test.yml
+
+      # Every dashboard query must parse AND return data against the metrics a live
+      # mcptemplate actually exports, so renamed metrics/labels break CI, not the dashboard.
+      - name: Validate Grafana dashboard queries
+        run: |
+          python scripts/check_dashboard.py --out build/dashcheck \
+            --promtool "docker run --rm -v $PWD/build/dashcheck:/w -w /w --entrypoint promtool prom/prometheus:v3.17.0"
+
+  container:
+    name: Container image
+    needs: [test, monitoring]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write   # push to ghcr.io (not used on pull requests)
+    env:
+      # Publish on main and version tags, never from pull requests.
+      PUBLISH: ${{ github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-qemu-action@v4
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      # 1) Build for the runner's arch and load it locally so we can run it.
+      - name: Build (amd64, for smoke test)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: mcptemplate:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test image
+        run: bash scripts/smoke_test.sh mcptemplate:ci
+
+      - name: Log in to GHCR
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 2) Multi-arch build (reuses the cache) so it runs on x86 nodes and ARM boards
+      #    like Raspberry Pis. Pushed only outside pull requests.
+      - name: Build and push (amd64 + arm64)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ env.PUBLISH == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: true
+          sbom: true

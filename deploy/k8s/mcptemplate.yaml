@@ -1,0 +1,148 @@
+# kubectl apply -f deploy/k8s/mcptemplate.yaml
+# Create the token Secret first (never commit real tokens):
+#   mcptemplate token --name planner --scopes read,write > tokens.yaml
+#   mcptemplate token --name ops --scopes admin >> tokens.yaml
+#   kubectl -n mcp create secret generic mcptemplate-tokens --from-file=tokens.yaml
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mcp
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mcptemplate-config
+  namespace: mcp
+data:
+  config.yaml: |
+    profile: k8s
+    name: cluster-mcp
+    http:
+      port: 8765
+      stateless: true
+      allowed_hosts:
+        - "mcp.example.lan"
+        - "mcptemplate:*"
+        - "mcptemplate.mcp:*"
+        - "mcptemplate.mcp.svc:*"
+        - "mcptemplate.mcp.svc.cluster.local:*"
+    auth:
+      mode: static
+    observability:
+      prometheus: {port: 9464}
+      traces_sample_ratio: 1.0
+      # Push traces to an OpenTelemetry Collector / Tempo / Jaeger (OTLP over HTTP).
+      # Or leave this out and set OTEL_EXPORTER_OTLP_ENDPOINT on the container instead.
+      # otlp:
+      #   endpoint: http://otel-collector.observability.svc:4318
+    toolkits:
+      - name: system
+      - name: kv
+---
+# The kv toolkit uses SQLite, so it needs a volume and a single replica.
+# To scale out, back kv with Redis/Postgres and raise replicas (stateless http is already on).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mcptemplate-data
+  namespace: mcp
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcptemplate
+  namespace: mcp
+  labels: {app: mcptemplate}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # RWO volume: avoid two pods fighting over it
+  selector:
+    matchLabels: {app: mcptemplate}
+  template:
+    metadata:
+      labels: {app: mcptemplate}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9464"   # metrics have their own port, never behind the Ingress
+        prometheus.io/path: /metrics
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: mcptemplate
+          image: registry.example.lan/mcptemplate:0.1.0   # <- your registry
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: http, containerPort: 8765}
+            - {name: metrics, containerPort: 9464}
+          env:
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: POD_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/mcptemplate/config.yaml, subPath: config.yaml, readOnly: true}
+            - {name: tokens, mountPath: /etc/mcptemplate/tokens.yaml, subPath: tokens.yaml, readOnly: true}
+            - {name: data, mountPath: /data}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 15
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+      volumes:
+        - name: config
+          configMap: {name: mcptemplate-config}
+        - name: tokens
+          secret: {secretName: mcptemplate-tokens}
+        - name: data
+          persistentVolumeClaim: {claimName: mcptemplate-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcptemplate
+  namespace: mcp
+spec:
+  selector: {app: mcptemplate}
+  ports:
+    - {name: http, port: 8765, targetPort: http}
+    - {name: metrics, port: 9464, targetPort: metrics}
+---
+# Optional: expose to the LAN. Streaming responses need buffering off and long timeouts.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mcptemplate
+  namespace: mcp
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: mcp.example.lan
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: mcptemplate, port: {name: http}}

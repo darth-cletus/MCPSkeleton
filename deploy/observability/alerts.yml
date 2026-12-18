@@ -1,0 +1,37 @@
+groups:
+  - name: mcptemplate
+    rules:
+      - alert: MCPTemplateDown
+        expr: up{job="mcptemplate"} == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "mcptemplate target {{ $labels.instance }} is down"
+
+      - alert: MCPTemplateToolErrorRate
+        expr: |
+          sum by (gen_ai_tool_name) (rate(mcp_server_operation_duration_seconds_count{mcp_method_name="tools/call", error_type!=""}[5m]))
+            /
+          sum by (gen_ai_tool_name) (rate(mcp_server_operation_duration_seconds_count{mcp_method_name="tools/call"}[5m]))
+            > 0.2
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Tool {{ $labels.gen_ai_tool_name }} is failing {{ $value | humanizePercentage }} of calls"
+
+      - alert: MCPTemplateSlowTool
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le, gen_ai_tool_name) (rate(mcp_server_operation_duration_seconds_bucket{mcp_method_name="tools/call"}[5m]))
+          ) > 5
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "p95 latency of {{ $labels.gen_ai_tool_name }} is {{ $value | humanizeDuration }}"
+
+      - alert: MCPTemplateAuthFailures
+        expr: sum by (reason) (rate(mcptemplate_auth_failures_total[5m])) > 0.2
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Sustained auth failures ({{ $labels.reason }}): a misconfigured agent, or someone probing"

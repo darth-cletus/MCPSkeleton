@@ -1,0 +1,25 @@
+# Kubernetes deployment. Mounted from a ConfigMap at /etc/mcptemplate/config.yaml.
+# Tokens come from a Secret mounted at /etc/mcptemplate/tokens.yaml (profile default).
+profile: k8s
+name: cluster-mcp
+
+http:
+  port: 8765
+  stateless: true    # any replica can serve any request
+  allowed_hosts:
+    - "mcp.example.lan"            # Ingress host
+    - "mcptemplate:*"                 # in-cluster Service name
+    - "mcptemplate.mcp:*"
+    - "mcptemplate.mcp.svc:*"
+    - "mcptemplate.mcp.svc.cluster.local:*"
+
+auth:
+  mode: static
+
+observability:
+  prometheus: {port: 9464}           # separate port: scraped in-cluster, not exposed by the Ingress
+  # otlp: {endpoint: http://otel-collector.observability.svc:4318}
+
+toolkits:
+  - name: system
+  - name: kv

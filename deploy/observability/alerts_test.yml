@@ -1,0 +1,58 @@
+# Unit tests for alerts.yml:  promtool test rules deploy/observability/alerts_test.yml
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'up{job="mcptemplate", instance="pod-a"}'
+        values: '1 1 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - {eval_time: 3m, alertname: MCPTemplateDown, exp_alerts: []}   # not yet: needs 5m
+      - eval_time: 8m
+        alertname: MCPTemplateDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: mcptemplate, instance: pod-a}
+            exp_annotations: {summary: "mcptemplate target pod-a is down"}
+
+  - interval: 1m
+    input_series:
+      # kv_put: 10 calls/min, 5 of them errors -> 50% error rate
+      - series: 'mcp_server_operation_duration_seconds_count{mcp_method_name="tools/call", gen_ai_tool_name="kv_put", error_type=""}'
+        values: '0+5x30'
+      - series: 'mcp_server_operation_duration_seconds_count{mcp_method_name="tools/call", gen_ai_tool_name="kv_put", error_type="tool_error"}'
+        values: '0+5x30'
+      # whoami: healthy
+      - series: 'mcp_server_operation_duration_seconds_count{mcp_method_name="tools/call", gen_ai_tool_name="whoami", error_type=""}'
+        values: '0+10x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: MCPTemplateToolErrorRate
+        exp_alerts:
+          - exp_labels: {severity: warning, gen_ai_tool_name: kv_put}
+            exp_annotations: {summary: "Tool kv_put is failing 50% of calls"}
+
+  - interval: 1m
+    input_series:  # every call to slow_tool lands in the 10s bucket
+      - series: 'mcp_server_operation_duration_seconds_bucket{mcp_method_name="tools/call", gen_ai_tool_name="slow_tool", le="5"}'
+        values: '0x30'
+      - series: 'mcp_server_operation_duration_seconds_bucket{mcp_method_name="tools/call", gen_ai_tool_name="slow_tool", le="10"}'
+        values: '0+6x30'
+      - series: 'mcp_server_operation_duration_seconds_bucket{mcp_method_name="tools/call", gen_ai_tool_name="slow_tool", le="+Inf"}'
+        values: '0+6x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: MCPTemplateSlowTool
+        exp_alerts:
+          - exp_labels: {severity: warning, gen_ai_tool_name: slow_tool}
+            exp_annotations: {summary: "p95 latency of slow_tool is 9.75s"}
+
+  - interval: 1m
+    input_series:
+      - series: 'mcptemplate_auth_failures_total{reason="invalid_token"}'
+        values: '0+60x30'   # 1/s
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: MCPTemplateAuthFailures
+        exp_alerts:
+          - exp_labels: {severity: warning, reason: invalid_token}
+            exp_annotations: {summary: "Sustained auth failures (invalid_token): a misconfigured agent, or someone probing"}

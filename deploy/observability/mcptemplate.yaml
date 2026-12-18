@@ -1,0 +1,16 @@
+# Config for the mcptemplate container in docker-compose.yml
+profile: k8s
+name: mcptemplate-dev
+data_dir: /data
+http:
+  port: 8765
+  allowed_hosts: ["localhost:*", "127.0.0.1:*", "mcptemplate:*"]
+auth:
+  mode: static
+observability:
+  prometheus: {port: 9464}
+  otlp:
+    endpoint: http://jaeger:4318
+toolkits:
+  - name: system
+  - name: kv

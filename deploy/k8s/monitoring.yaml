@@ -1,0 +1,67 @@
+# For clusters running the Prometheus Operator (e.g. kube-prometheus-stack).
+# The `release: prometheus` label must match your Prometheus' serviceMonitorSelector /
+# ruleSelector (kube-prometheus-stack uses the Helm release name).
+# Without the operator, the pod annotations in mcptemplate.yaml are enough for annotation-based
+# scraping (then adjust `job="mcptemplate"` in the MCPTemplateDown alert to your scrape job name).
+# GENERATED from deploy/observability/alerts.yml - edit that file, then run scripts/gen_monitoring.py
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: mcptemplate
+  namespace: mcp
+  labels:
+    release: prometheus
+spec:
+  selector:
+    matchLabels:
+      app: mcptemplate
+  endpoints:
+  - port: metrics
+    interval: 30s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: mcptemplate
+  namespace: mcp
+  labels:
+    release: prometheus
+spec:
+  groups:
+  - name: mcptemplate
+    rules:
+    - alert: MCPTemplateDown
+      expr: up{job="mcptemplate"} == 0
+      for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: mcptemplate target {{ $labels.instance }} is down
+    - alert: MCPTemplateToolErrorRate
+      expr: "sum by (gen_ai_tool_name) (rate(mcp_server_operation_duration_seconds_count{mcp_method_name=\"\
+        tools/call\", error_type!=\"\"}[5m]))\n  /\nsum by (gen_ai_tool_name) (rate(mcp_server_operation_duration_seconds_count{mcp_method_name=\"\
+        tools/call\"}[5m]))\n  > 0.2\n"
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: Tool {{ $labels.gen_ai_tool_name }} is failing {{ $value | humanizePercentage
+          }} of calls
+    - alert: MCPTemplateSlowTool
+      expr: "histogram_quantile(0.95,\n  sum by (le, gen_ai_tool_name) (rate(mcp_server_operation_duration_seconds_bucket{mcp_method_name=\"\
+        tools/call\"}[5m]))\n) > 5\n"
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: p95 latency of {{ $labels.gen_ai_tool_name }} is {{ $value | humanizeDuration
+          }}
+    - alert: MCPTemplateAuthFailures
+      expr: sum by (reason) (rate(mcptemplate_auth_failures_total[5m])) > 0.2
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: 'Sustained auth failures ({{ $labels.reason }}): a misconfigured
+          agent, or someone probing'

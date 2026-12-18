@@ -1,0 +1,17 @@
+# Weekly PRs to keep actions, Python deps and the base image current.
+# Each PR runs through CI, so breakage (e.g. an MCP SDK change) shows up before merge.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+    groups:
+      actions: {patterns: ["*"]}
+
+  - package-ecosystem: pip
+    directory: /
+    schedule: {interval: weekly}
+
+  - package-ecosystem: docker
+    directory: /
+    schedule: {interval: weekly}

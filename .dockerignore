@@ -1,0 +1,6 @@
+data/
+tokens.yaml
+tests/
+.git/
+__pycache__/
+.pytest_cache/

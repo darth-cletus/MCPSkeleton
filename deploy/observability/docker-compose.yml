@@ -1,0 +1,40 @@
+# Local observability sandbox:  docker compose -f deploy/observability/docker-compose.yml up --build
+#   MCP endpoint   http://localhost:8765/mcp   (token: dev-token-change-me)
+#   Prometheus     http://localhost:9090        (try: mcp_server_operation_duration_seconds_count)
+#   Jaeger UI      http://localhost:16686       (service: mcptemplate-dev)
+#   Grafana        http://localhost:3000        (dashboard: mcptemplate; anonymous viewer, admin/admin)
+# Pin image versions before relying on this.
+services:
+  mcptemplate:
+    build: ../..
+    command: ["--config", "/etc/mcptemplate/config.yaml"]
+    ports: ["8765:8765"]
+    environment:
+      MCPTEMPLATE_AUTH__TOKENS: '[{"name": "dev", "token": "dev-token-change-me", "scopes": ["admin"]}]'
+    volumes:
+      - ./mcptemplate.yaml:/etc/mcptemplate/config.yaml:ro
+    tmpfs: ["/data:uid=10001"]
+    depends_on: [jaeger]
+
+  prometheus:
+    image: prom/prometheus:latest
+    ports: ["9090:9090"]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+
+  jaeger:
+    image: jaegertracing/jaeger:latest   # v2 all-in-one: accepts OTLP on 4317/4318
+    ports: ["16686:16686"]
+
+  grafana:
+    image: grafana/grafana:latest
+    ports: ["3000:3000"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"        # local sandbox only
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/mcptemplate-dashboard.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/mcptemplate-dashboard.json:/var/lib/grafana/dashboards/mcptemplate-dashboard.json:ro
+    depends_on: [prometheus, jaeger]
